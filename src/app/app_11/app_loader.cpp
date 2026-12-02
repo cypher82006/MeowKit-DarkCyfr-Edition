@@ -22,6 +22,7 @@
 #include <esp_bt.h>
 #include <esp_gap_ble_api.h>
 #include "../../system/bluetooth_manager.h"
+#include "../../system/usb_manager.h"
 #include <esp_heap_caps.h>
 
 extern "C" {
@@ -849,7 +850,7 @@ namespace MOONCAKE::APPS
     };
 
     static constexpr size_t MAX_BLE_SCAN = 48;
-    static BleScanEntry s_ble_results[MAX_BLE_SCAN];
+    static BleScanEntry* s_ble_results = nullptr;
     static size_t s_ble_result_cnt = 0;
     static volatile bool s_ble_scan_started = false;
     static volatile bool s_ble_scan_done = false;
@@ -917,23 +918,25 @@ namespace MOONCAKE::APPS
             auto& r = param->scan_rst;
             if (r.search_evt == ESP_GAP_SEARCH_INQ_RES_EVT) {
                 portENTER_CRITICAL(&s_ble_mux);
-                int idx = -1;
-                for (size_t i = 0; i < s_ble_result_cnt; i++) {
-                    if (memcmp(s_ble_results[i].bda, r.bda, 6) == 0) {
-                        idx = (int)i;
-                        break;
+                if (s_ble_results) {
+                    int idx = -1;
+                    for (size_t i = 0; i < s_ble_result_cnt; i++) {
+                        if (memcmp(s_ble_results[i].bda, r.bda, 6) == 0) {
+                            idx = (int)i;
+                            break;
+                        }
                     }
-                }
-                if (idx < 0 && s_ble_result_cnt < MAX_BLE_SCAN) {
-                    idx = (int)s_ble_result_cnt++;
-                    memset(&s_ble_results[idx], 0, sizeof(BleScanEntry));
-                    memcpy(s_ble_results[idx].bda, r.bda, 6);
-                }
-                if (idx >= 0) {
-                    BleScanEntry& e = s_ble_results[idx];
-                    e.rssi = (int8_t)r.rssi;
-                    if (r.adv_data_len > 0) _ble_parse_ad(e, r.ble_adv, r.adv_data_len);
-                    if (r.scan_rsp_len > 0) _ble_parse_ad(e, r.ble_adv + r.adv_data_len, r.scan_rsp_len);
+                    if (idx < 0 && s_ble_result_cnt < MAX_BLE_SCAN) {
+                        idx = (int)s_ble_result_cnt++;
+                        memset(&s_ble_results[idx], 0, sizeof(BleScanEntry));
+                        memcpy(s_ble_results[idx].bda, r.bda, 6);
+                    }
+                    if (idx >= 0) {
+                        BleScanEntry& e = s_ble_results[idx];
+                        e.rssi = (int8_t)r.rssi;
+                        if (r.adv_data_len > 0) _ble_parse_ad(e, r.ble_adv, r.adv_data_len);
+                        if (r.scan_rsp_len > 0) _ble_parse_ad(e, r.ble_adv + r.adv_data_len, r.scan_rsp_len);
+                    }
                 }
                 portEXIT_CRITICAL(&s_ble_mux);
             } else if (r.search_evt == ESP_GAP_SEARCH_INQ_CMPL_EVT) {
@@ -952,7 +955,17 @@ namespace MOONCAKE::APPS
         // Release AirTag beacon if active so we can cleanly acquire BLE lease
         stop_ble_airtag();
 
+        BleScanEntry* scan_buf = (BleScanEntry*)(psramFound()
+            ? ps_calloc(MAX_BLE_SCAN, sizeof(BleScanEntry))
+            : calloc(MAX_BLE_SCAN, sizeof(BleScanEntry)));
+        if (!scan_buf) {
+            lua_pushnil(L);
+            lua_pushstring(L, "OOM: BLE scan buffer");
+            return 2;
+        }
+
         portENTER_CRITICAL(&s_ble_mux);
+        s_ble_results = scan_buf;
         s_ble_result_cnt = 0;
         portEXIT_CRITICAL(&s_ble_mux);
         s_ble_scan_started = false;
@@ -963,6 +976,11 @@ namespace MOONCAKE::APPS
             bluetooth_manager::Owner::Other, "MeowScan",
             _ble_scan_gap_cb, nullptr, nullptr);
         if (!bluetooth_manager::owns(lease)) {
+            portENTER_CRITICAL(&s_ble_mux);
+            s_ble_results = nullptr;
+            s_ble_result_cnt = 0;
+            portEXIT_CRITICAL(&s_ble_mux);
+            free(scan_buf);
             lua_pushnil(L);
             lua_pushstring(L, bluetooth_manager::enabled() ? "BT busy/fault" : "Enable BT in Settings");
             return 2;
@@ -971,6 +989,7 @@ namespace MOONCAKE::APPS
         esp_ble_gap_set_scan_params(&s_ble_scan_params);
         uint32_t start = millis();
         while ((millis() - start < (uint32_t)dur_ms) && !s_ble_scan_done) {
+            usb_manager_poll();
             if (digitalRead(HAL_PIN_BTN_B) == LOW) break;
             delay(15);
         }
@@ -982,7 +1001,7 @@ namespace MOONCAKE::APPS
         char mac_str[18];
         char hex_buf[68];
         for (size_t i = 0; i < s_ble_result_cnt; i++) {
-            const BleScanEntry& e = s_ble_results[i];
+            const BleScanEntry& e = scan_buf[i];
             lua_newtable(L);
 
             snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
@@ -1011,6 +1030,12 @@ namespace MOONCAKE::APPS
 
             lua_rawseti(L, -2, (lua_Integer)(i + 1));
         }
+
+        portENTER_CRITICAL(&s_ble_mux);
+        s_ble_results = nullptr;
+        s_ble_result_cnt = 0;
+        portEXIT_CRITICAL(&s_ble_mux);
+        free(scan_buf);
         return 1;
     }
 
@@ -1229,7 +1254,7 @@ namespace MOONCAKE::APPS
         uint8_t len;
     };
     static constexpr size_t ESPNOW_Q_CAP = 16;
-    static EspNowMsg s_espnow_q[ESPNOW_Q_CAP];
+    static EspNowMsg* s_espnow_q = nullptr;
     static volatile size_t s_espnow_head = 0;
     static volatile size_t s_espnow_tail = 0;
     static bool s_espnow_active = false;
@@ -1239,15 +1264,17 @@ namespace MOONCAKE::APPS
     static void _espnow_rx_cb(const uint8_t* mac, const uint8_t* data, int len) {
         if (!mac || !data || len <= 0) return;
         portENTER_CRITICAL_ISR(&s_espnow_mux);
-        size_t next = (s_espnow_head + 1) % ESPNOW_Q_CAP;
-        if (next != s_espnow_tail) {
-            EspNowMsg& m = s_espnow_q[s_espnow_head];
-            memcpy(m.mac, mac, 6);
-            size_t n = (len > 240) ? 240 : (size_t)len;
-            memcpy(m.data, data, n);
-            m.data[n] = '\0';
-            m.len = (uint8_t)n;
-            s_espnow_head = next;
+        if (s_espnow_q) {
+            size_t next = (s_espnow_head + 1) % ESPNOW_Q_CAP;
+            if (next != s_espnow_tail) {
+                EspNowMsg& m = s_espnow_q[s_espnow_head];
+                memcpy(m.mac, mac, 6);
+                size_t n = (len > 240) ? 240 : (size_t)len;
+                memcpy(m.data, data, n);
+                m.data[n] = '\0';
+                m.len = (uint8_t)n;
+                s_espnow_head = next;
+            }
         }
         portEXIT_CRITICAL_ISR(&s_espnow_mux);
     }
@@ -1257,18 +1284,33 @@ namespace MOONCAKE::APPS
             esp_now_deinit();
             s_espnow_active = false;
         }
+        EspNowMsg* q = nullptr;
         portENTER_CRITICAL(&s_espnow_mux);
+        q = s_espnow_q;
+        s_espnow_q = nullptr;
         s_espnow_head = s_espnow_tail = 0;
         portEXIT_CRITICAL(&s_espnow_mux);
+        if (q) free(q);
     }
 
     static int l_espnow_init(lua_State* L) {
         int ch = constrain((int)luaL_optinteger(L, 1, 1), 1, 13);
         stop_espnow();
+        EspNowMsg* q = (EspNowMsg*)calloc(ESPNOW_Q_CAP, sizeof(EspNowMsg));
+        if (!q) {
+            lua_pushboolean(L, false);
+            return 1;
+        }
+        portENTER_CRITICAL(&s_espnow_mux);
+        s_espnow_q = q;
+        s_espnow_head = s_espnow_tail = 0;
+        portEXIT_CRITICAL(&s_espnow_mux);
+
         WiFi.mode(WIFI_STA);
         WiFi.disconnect();
         esp_wifi_set_channel((uint8_t)ch, WIFI_SECOND_CHAN_NONE);
         if (esp_now_init() != ESP_OK) {
+            stop_espnow();
             lua_pushboolean(L, false);
             return 1;
         }
@@ -1315,7 +1357,7 @@ namespace MOONCAKE::APPS
         EspNowMsg msg;
         bool has = false;
         portENTER_CRITICAL(&s_espnow_mux);
-        if (s_espnow_tail != s_espnow_head) {
+        if (s_espnow_q && s_espnow_tail != s_espnow_head) {
             msg = s_espnow_q[s_espnow_tail];
             s_espnow_tail = (s_espnow_tail + 1) % ESPNOW_Q_CAP;
             has = true;
@@ -1764,6 +1806,7 @@ namespace MOONCAKE::APPS
 
         uint32_t b_held_start = 0;
         while (_isRunningApp) {
+            usb_manager_poll();
             if (_device) _device->button.update();
 
             // Direct hardware check on Button B (GPIO 4, active-low)
@@ -1784,11 +1827,18 @@ namespace MOONCAKE::APPS
 
             if (hasLoop) {
                 lua_getglobal(L, "on_loop");
-                if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+                if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
                     const char* err = lua_tostring(L, -1);
                     _drawError(err ? err : "Runtime error in on_loop()");
+                    lua_pop(L, 1);
                     break;
                 }
+                bool keepRunning = true;
+                if (lua_isboolean(L, -1) && !lua_toboolean(L, -1)) {
+                    keepRunning = false;
+                }
+                lua_pop(L, 1);
+                if (!keepRunning) break;
             } else {
                 // One-shot script completed
                 delay(100);
@@ -1898,6 +1948,7 @@ namespace MOONCAKE::APPS
         if (!result && fLoop) {
             uint32_t b_held_start = 0;
             while (_isRunningApp) {
+                usb_manager_poll();
                 if (_device) _device->button.update();
                 if (digitalRead(HAL_PIN_BTN_B) == LOW) {
                     if (b_held_start == 0) b_held_start = millis();
@@ -1952,8 +2003,13 @@ namespace MOONCAKE::APPS
         Lcd.setCursor(40, 155);
         Lcd.print("Press [B] to return");
 
-        while (!_device->button.B.pressed() && !_device->button.A.pressed()) {
-            delay(50);
+        while (true) {
+            usb_manager_poll();
+            if (_device) {
+                _device->button.update();
+                if (_device->button.B.pressed() || _device->button.A.pressed()) break;
+            }
+            delay(20);
         }
     }
 }

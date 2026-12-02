@@ -7,7 +7,7 @@
 ██║╚██╔╝██║██╔══╝  ██║   ██║██║███╗██║██╔═██╗ ██║   ██║   
 ██║ ╚═╝ ██║███████╗╚██████╔╝╚███╔███╔╝██║  ██╗██║   ██║   
 ╚═╝     ╚═╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝   ╚═╝   
-       ── DARKCYFR CUSTOM BUILD // V1.3.0-CYBER ──
+       ── DARKCYFR CUSTOM BUILD // V1.3.2-CYBER ──
 ```
 
 Custom, hardened, high-performance firmware for the **MEOWKit ESP32-S3 Handheld Cyber Multitool** (synced with upstream `v1.0.4`). Built for offensive security research, hardware hacking, network recon, and persistent field operations.

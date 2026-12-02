@@ -314,11 +314,26 @@ void Launcher::onLoop()
     /* Flush dirty settings to NVS after debounce — ~0 cost when clean */
     settings_tick();
 
-    /* Serial command listener for live Wi-Fi provisioning & remote flashing */
-    if (Serial.available()) {
-        String line = Serial.readStringUntil('\n');
+    /* Non-blocking serial command listener for live Wi-Fi provisioning & remote flashing */
+    static char   s_ser_buf[160];
+    static size_t s_ser_len = 0;
+    while (Serial.available()) {
+        int ch = Serial.read();
+        if (ch < 0) break;
+        if (ch == '\r') continue;
+        if (ch != '\n') {
+            if (s_ser_len + 1 < sizeof(s_ser_buf)) {
+                s_ser_buf[s_ser_len++] = (char)ch;
+            }
+            continue;
+        }
+        s_ser_buf[s_ser_len] = '\0';
+        s_ser_len = 0;
+        String line(s_ser_buf);
         line.trim();
-        if (line.equalsIgnoreCase("BOOTLOADER") || line.equalsIgnoreCase("FLASH") || 
+        if (line.isEmpty()) continue;
+
+        if (line.equalsIgnoreCase("BOOTLOADER") || line.equalsIgnoreCase("FLASH") ||
             line.equalsIgnoreCase("UPLOAD") || line.equalsIgnoreCase("REBOOT:BOOTLOADER")) {
             Serial.println("[Launcher] Entering ROM Bootloader for upload...");
             Serial.flush();

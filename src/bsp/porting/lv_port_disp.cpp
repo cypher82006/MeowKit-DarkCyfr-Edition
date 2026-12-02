@@ -145,10 +145,10 @@ void lv_port_disp_init(LGFX_Class* lcd)
     disp_drv.draw_buf = &draw_buf_dsc_2;
     #endif
     
-    /*Full-refresh mode: LVGL always flushes the entire screen.
-     *Combined with 2 PSRAM full-screen buffers this enables true
-     *double-buffering — rendering and flushing happen in parallel.*/
-    disp_drv.full_refresh = 1;
+    /*Partial dirty-rect refresh: only changed regions are re-rendered and
+     *pushed over SPI, avoiding full 153.6 KB synchronous transfers per tick
+     *while full-screen PSRAM draw buffers still handle full invalidations in one pass.*/
+    disp_drv.full_refresh = 0;
 
 
     /* Set LVGL software rotation */

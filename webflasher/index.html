@@ -289,7 +289,7 @@
         <aside class="side-panel right-panel">
             <div class="panel-header">
                 <span class="panel-title">[POST-FLASH // OPS]</span>
-                <span class="panel-accent text-orange">v1.3.1</span>
+                <span class="panel-accent text-orange">v1.3.2</span>
             </div>
 
             <div class="hazard-tape"></div>
@@ -318,12 +318,12 @@
             </div>
 
             <div class="panel-section">
-                <div class="section-title">WHAT'S NEW IN v1.3.1</div>
+                <div class="section-title">WHAT'S NEW IN v1.3.2</div>
                 <div class="mini-card">
+                    • <strong>RAM &amp; UI Overhaul:</strong> LVGL heap moved to 8 MB PSRAM, partial dirty-rect SPI refresh, lazy BLE/ESP-NOW buffers, &amp; release log trim (<code>CORE_DEBUG_LEVEL=1</code>)<br>
+                    • <strong>Stability Fixes:</strong> Non-blocking serial parser, Lua <code>on_loop()</code> clean exit, error-modal button polling, &amp; live USB 1200 bps auto-flash inside Lua/Wasm<br>
                     • <strong>SIGINT Lua Bindings:</strong> <code>ble_scan</code>, <code>wifi_sniff</code> (deauth + ASTM F3411), <code>espnow_*</code> off-grid mesh, &amp; <code>backlight</code> Pocket Mode<br>
-                    • Upstream <strong>v1.0.4</strong> sync: ST25R3916 NFC app, Momentum IR engine, BLE BadUSB PIN pairing<br>
-                    • <strong>8 MB Octal PSRAM</strong> Lua 5.4 + Wasm3 sandbox<br>
-                    • 33 dynamic SD apps (28 Lua + 5 Wasm3) &amp; 107-entry OUI DB
+                    • Upstream <strong>v1.0.4</strong> sync: ST25R3916 NFC app, Momentum IR engine, BLE BadUSB PIN pairing
                 </div>
             </div>
         </aside>
