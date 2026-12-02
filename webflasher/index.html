@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MEOWKIT-S3 WEBFLASHER // DARKCYFR.XYZ</title>
+    <meta name="description" content="Browser-based USB firmware flasher for the MeowKit ESP32-S3 Handheld Cyber Multitool (DarkCyfr Custom Edition).">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=VT323&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="scanlines"></div>
+    <div class="crt-glow"></div>
+
+    <div class="cyber-bracket top-left"></div>
+    <div class="cyber-bracket top-right"></div>
+    <div class="cyber-bracket bottom-left"></div>
+    <div class="cyber-bracket bottom-right"></div>
+
+    <div class="hud-wrapper">
+        <!-- LEFT SIDEBAR: HARDWARE SPEC & TROUBLESHOOTING -->
+        <aside class="side-panel left-panel">
+            <div class="panel-header">
+                <span class="panel-title">[TARGET // HARDWARE]</span>
+                <span class="panel-accent text-green">ESP32-S3</span>
+            </div>
+
+            <div class="hazard-tape"></div>
+
+            <div class="panel-section">
+                <div class="section-title">MEOWKIT-S3 TELEMETRY</div>
+                <div class="status-item">
+                    <span class="item-name">MCU</span>
+                    <span class="item-status text-cyan">ESP32-S3-N16R8</span>
+                </div>
+                <div class="status-item">
+                    <span class="item-name">FLASH</span>
+                    <span class="item-status text-white">16 MB (QIO)</span>
+                </div>
+                <div class="status-item">
+                    <span class="item-name">PSRAM</span>
+                    <span class="item-status text-green">8 MB OCTAL OPI</span>
+                </div>
+                <div class="status-item">
+                    <span class="item-name">APP USB ID</span>
+                    <span class="item-status text-orange">303A:0002</span>
+                </div>
+                <div class="status-item">
+                    <span class="item-name">ROM USB ID</span>
+                    <span class="item-status text-yellow">303A:1001</span>
+                </div>
+            </div>
+
+            <div class="panel-section">
+                <div class="section-title">PRE-FLIGHT CHECKS</div>
+                <div class="mini-card">
+                    <div class="text-cyan" style="font-weight:bold;margin-bottom:4px;">REQUIRED:</div>
+                    • Desktop <strong>Chrome, Edge, Brave, or Opera</strong><br>
+                    • A <strong>USB-C DATA cable</strong> (charge-only cables will not show a port)<br>
+                    • Close PlatformIO, Arduino IDE, or PC Monitor before flashing
+                </div>
+            </div>
+
+            <div class="panel-section">
+                <div class="section-title">TROUBLESHOOTING // FAQ</div>
+
+                <details class="faq-item">
+                    <summary>No port shows up in the popup?</summary>
+                    <p>90% of the time this is a charge-only USB-C cable. Swap to a known data cable, try a rear motherboard USB port, and use <strong>Method B (BOOT button)</strong>.</p>
+                </details>
+
+                <details class="faq-item">
+                    <summary>My MeowKit screen is completely black!</summary>
+                    <p><strong>That is normal in Download Mode!</strong> The ESP32-S3 ROM bootloader does not drive the LCD. Proceed to Step 2 and flash. After flashing, tap <kbd>RST</kbd> if it does not reboot automatically.</p>
+                </details>
+
+                <details class="faq-item">
+                    <summary>Step 1 says port failed or didn't reboot?</summary>
+                    <p>Older stock firmware (&lt; v1.0.4) or frozen units don't listen for the 1200 bps trigger. Just use <strong>Method B (Hold BOOT + plug USB-C)</strong> and jump directly to Step 2.</p>
+                </details>
+
+                <details class="faq-item">
+                    <summary>Flash stalls or throws sync error?</summary>
+                    <p>Drop the baud rate dropdown to <strong>460800</strong> or <strong>115200</strong>, re-enter Download Mode with <kbd>BOOT</kbd>, and retry Step 2.</p>
+                </details>
+            </div>
+        </aside>
+
+        <!-- CENTER TERMINAL PORTAL -->
+        <main class="terminal-container">
+            <header class="hud-header">
+                <div class="hud-left">
+                    <span class="pulse-icon" id="status-dot"></span>
+                    <span id="hud-status-text" class="text-green">WEB SERIAL READY // STANDBY</span>
+                </div>
+                <div class="hud-right">
+                    <a class="nav-pill" href="https://www.darkcyfr.xyz" target="_blank" rel="noopener">[DARKCYFR.XYZ]</a>
+                    <a class="nav-pill" href="https://github.com/cypher82006/MeowKit-DarkCyfr-Edition" target="_blank" rel="noopener">[FIRMWARE REPO]</a>
+                    <a class="nav-pill orange" href="https://github.com/cypher82006/MeowKit-SD-Payloads" target="_blank" rel="noopener">[SD PAYLOADS]</a>
+                </div>
+            </header>
+
+            <section class="hero-banner">
+<pre class="ascii-logo">███╗   ███╗███████╗ ██████╗ ██╗    ██╗██╗  ██╗██╗████████╗    ███████╗██████╗
+████╗ ████║██╔════╝██╔═══██╗██║    ██║██║ ██╔╝██║╚══██╔══╝    ██╔════╝╚════██╗
+██╔████╔██║█████╗  ██║   ██║██║ █╗ ██║█████╔╝ ██║   ██║       ███████╗ █████╔╝
+██║╚██╔╝██║██╔══╝  ██║   ██║██║███╗██║██╔═██╗ ██║   ██║       ╚════██║ ╚═══██╗
+██║ ╚═╝ ██║███████╗╚██████╔╝╚███╔███╔╝██║  ██╗██║   ██║       ███████║██████╔╝
+╚═╝     ╚═╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝   ╚═╝       ╚══════╝╚═════╝</pre>
+                <div class="hud-subtitle">// DIRECT BROWSER USB WEBFLASHER · DARKCYFR CUSTOM EDITION //</div>
+            </section>
+
+            <!-- WEB SERIAL COMPATIBILITY GUARD -->
+            <div class="browser-alert" id="browser-alert">
+                <strong class="text-red">[!] WEB SERIAL NOT DETECTED IN THIS BROWSER</strong><br>
+                Direct USB flashing requires a desktop Chromium browser (<strong>Google Chrome, Microsoft Edge, Brave, or Opera</strong>) over HTTPS. Firefox, Safari, and mobile browsers do not expose Web Serial.
+            </div>
+
+            <!-- 3-STEP PROGRESS INDICATOR -->
+            <div class="stepper">
+                <div class="step-pill active" id="step-1">
+                    <div class="step-num">PHASE 01</div>
+                    <div class="step-name">Enter Flash Mode</div>
+                </div>
+                <div class="step-pill" id="step-2">
+                    <div class="step-num">PHASE 02</div>
+                    <div class="step-name">Write ESP32-S3 Flash</div>
+                </div>
+                <div class="step-pill" id="step-3">
+                    <div class="step-num">PHASE 03</div>
+                    <div class="step-name">Reboot &amp; Deploy SD</div>
+                </div>
+            </div>
+
+            <!-- CARD 1: HOW TO ENTER FLASH / DOWNLOAD MODE -->
+            <section class="chamfer-card orange-accent">
+                <div class="chamfer-inner">
+                    <div class="card-title-row">
+                        <span class="card-title">[01] PUT MEOWKIT-S3 INTO DOWNLOAD MODE</span>
+                        <span class="card-badge">PICK EITHER METHOD</span>
+                    </div>
+
+                    <div class="method-tabs">
+                        <button type="button" class="tab-btn active" data-tab="auto">
+                            <strong>METHOD A: 1-CLICK AUTO (RECOMMENDED)</strong>
+                            <span>Device is powered on &amp; running v1.0.4+ / DarkCyfr</span>
+                        </button>
+                        <button type="button" class="tab-btn recovery" data-tab="manual">
+                            <strong>METHOD B: BOOT BUTTON (ALWAYS WORKS)</strong>
+                            <span>First-time flash, older firmware, or brick recovery</span>
+                        </button>
+                    </div>
+
+                    <div class="method-panel active" id="panel-auto">
+                        <ol class="instruction-list">
+                            <li>
+                                <span class="step-tag">1</span>
+                                <div>Plug your <strong>powered-on MeowKit-S3</strong> into your PC using a <strong>USB-C data cable</strong>.</div>
+                            </li>
+                            <li>
+                                <span class="step-tag">2</span>
+                                <div>Click <strong>STEP 1: ENTER BOOTLOADER</strong> below and pick the MeowKit serial port (<span class="text-cyan">USB Serial / 303A:0002</span>) in the browser popup.</div>
+                            </li>
+                            <li>
+                                <span class="step-tag green">3</span>
+                                <div>Your MeowKit will reboot automatically and the <strong>screen will go black</strong>. Wait 2 seconds, then click <strong>STEP 2: CONNECT &amp; FLASH</strong> and select the new <span class="text-yellow">USB JTAG/serial debug unit (303A:1001)</span> port.</div>
+                            </li>
+                        </ol>
+                    </div>
+
+                    <div class="method-panel" id="panel-manual">
+                        <ol class="instruction-list">
+                            <li>
+                                <span class="step-tag orange">1</span>
+                                <div>Unplug the USB-C cable (or power off your MeowKit-S3).</div>
+                            </li>
+                            <li>
+                                <span class="step-tag orange">2</span>
+                                <div>Press and <strong>HOLD the <kbd>BOOT</kbd> button</strong> (GPIO0 side/recessed button on the MeowKit).</div>
+                            </li>
+                            <li>
+                                <span class="step-tag orange">3</span>
+                                <div>While still holding <kbd>BOOT</kbd>, <strong>plug in the USB-C data cable</strong> (or tap &amp; release <kbd>RST</kbd> if already plugged in).</div>
+                            </li>
+                            <li>
+                                <span class="step-tag green">4</span>
+                                <div>Hold <kbd>BOOT</kbd> for <strong>2 seconds</strong>, then release it. The screen will stay <strong>black</strong> — your device is now in ROM Download Mode. Skip straight to <strong>STEP 2: CONNECT &amp; FLASH</strong> below!</div>
+                            </li>
+                        </ol>
+                    </div>
+
+                    <div class="tip-callout">
+                        <strong class="text-yellow">WHY TWO CLICKS FOR METHOD A?</strong> MeowKit uses ESP32-S3 Native USB: running firmware appears as <span class="text-cyan">303A:0002</span>, while the ROM flasher appears as <span class="text-yellow">303A:1001</span>. Browser security requires you to approve the new ROM port before flashing begins.
+                    </div>
+                </div>
+            </section>
+
+            <!-- CARD 2: FIRMWARE SELECTION & FLASHER -->
+            <section class="chamfer-card cyan-accent">
+                <div class="chamfer-inner">
+                    <div class="card-title-row">
+                        <span class="card-title">[02] SELECT FIRMWARE &amp; FLASH</span>
+                        <span class="card-badge" id="chip-badge">TARGET: ESP32-S3</span>
+                    </div>
+
+                    <div class="form-grid">
+                        <div>
+                            <label class="field-label" for="fw-select">FIRMWARE RELEASE IMAGE</label>
+                            <select id="fw-select" class="cyber-select">
+                                <option value="">Loading firmware manifest...</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field-label" for="baud-select">FLASH BAUD RATE</label>
+                            <select id="baud-select" class="cyber-select">
+                                <option value="921600" selected>921600 (Fast)</option>
+                                <option value="460800">460800 (Stable)</option>
+                                <option value="115200">115200 (Safe)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="fw-meta-box" id="fw-meta">
+                        Loading build metadata from <code>firmware/manifest.json</code>...
+                    </div>
+
+                    <!-- CUSTOM LOCAL .BIN DROPZONE -->
+                    <div class="dropzone" id="dropzone">
+                        <input type="file" id="custom-file-input" accept=".bin" hidden>
+                        <div class="text-orange" style="font-weight:bold;">[ DROP CUSTOM .BIN HERE OR CLICK TO BROWSE ]</div>
+                        <div id="custom-file-name" class="text-muted" style="font-size:0.8rem;margin-top:4px;">Supports merged full images (0x0000) or PlatformIO firmware.bin (0x10000)</div>
+                        <div class="offset-row" onclick="event.stopPropagation()">
+                            <label><input type="radio" name="custom-offset" value="0x0" checked> Full Merged Image (<code>0x0000</code>)</label>
+                            <label><input type="radio" name="custom-offset" value="0x10000"> App-Only <code>firmware.bin</code> (<code>0x10000</code>)</label>
+                        </div>
+                    </div>
+
+                    <div class="options-row">
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="erase-all-cb">
+                            <span>Full Wipe / Erase Flash <span class="text-red">(wipes Wi-Fi &amp; NVS settings)</span></span>
+                        </label>
+                        <span class="text-muted">Flash Mode: <strong class="text-white">QIO · 16 MB · Compressed</strong></span>
+                    </div>
+
+                    <div class="action-row">
+                        <button type="button" id="btn-bootloader" class="cyber-btn btn-boot">
+                            <span>⚡ STEP 1: ENTER BOOTLOADER</span>
+                            <small>1200 bps auto-reboot (Method A)</small>
+                        </button>
+                        <button type="button" id="btn-flash" class="cyber-btn btn-flash">
+                            <span>🚀 STEP 2: CONNECT &amp; FLASH</span>
+                            <small>Select USB JTAG/serial (303A:1001)</small>
+                        </button>
+                    </div>
+
+                    <!-- PROGRESS BAR -->
+                    <div class="progress-wrap">
+                        <div class="progress-header">
+                            <span id="progress-label" class="text-cyan">IDLE // READY TO FLASH</span>
+                            <span id="progress-pct" class="text-white">0%</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill" id="progress-fill"></div>
+                        </div>
+                    </div>
+
+                    <!-- LIVE SERIAL TERMINAL -->
+                    <div class="console-header">
+                        <span class="section-title" style="border:none;padding:0;">ESPTOOL-JS // LIVE TELEMETRY LOG</span>
+                        <div style="display:flex;gap:6px;">
+                            <button type="button" id="btn-copy-log" class="mini-btn">[COPY LOG]</button>
+                            <button type="button" id="btn-clear-log" class="mini-btn">[CLEAR]</button>
+                        </div>
+                    </div>
+                    <div class="terminal-log" id="terminal-log"></div>
+                </div>
+            </section>
+
+            <footer class="hud-footer">
+                <span>DARKCYFR.XYZ // MEOWKIT-S3 WEBFLASHER</span>
+                <span>POWERED BY ESPRESSIF ESPTOOL-JS + WEB SERIAL API</span>
+            </footer>
+        </main>
+
+        <!-- RIGHT SIDEBAR: MEMORY MAP & POST-FLASH OPS -->
+        <aside class="side-panel right-panel">
+            <div class="panel-header">
+                <span class="panel-title">[POST-FLASH // OPS]</span>
+                <span class="panel-accent text-orange">v1.3.0</span>
+            </div>
+
+            <div class="hazard-tape"></div>
+
+            <div class="panel-section">
+                <div class="section-title">AFTER FLASH COMPLETES</div>
+                <ul class="checklist">
+                    <li>Wait for <strong>[FLASH COMPLETE]</strong> in the console. If the screen stays dark, tap <kbd>RST</kbd> once (or unplug/replug USB).</li>
+                    <li>Copy the <a class="text-cyan" href="https://github.com/cypher82006/MeowKit-SD-Payloads" target="_blank" rel="noopener">MeowKit-SD-Payloads</a> folders to the root of a <strong>FAT32 MicroSD</strong> card.</li>
+                    <li>Enable <strong>Bluetooth</strong> inside MeowKit <em>Settings</em> before using BLE BadUSB or <code>findmy_beacon.lua</code>.</li>
+                    <li>Open <strong>SD Apps → sys_diag.lua</strong> to verify 8 MB PSRAM, battery, and ST25R3916 NFC (<code>0x50</code>).</li>
+                </ul>
+            </div>
+
+            <div class="panel-section">
+                <div class="section-title">16 MB FLASH PARTITION MAP</div>
+                <div class="mini-card orange">
+                    <div class="mem-row"><span class="mem-addr">0x0000</span><span>bootloader (QIO)</span></div>
+                    <div class="mem-row"><span class="mem-addr">0x8000</span><span>partitions_16mb</span></div>
+                    <div class="mem-row"><span class="mem-addr">0x9000</span><span>nvs (20 KB)</span></div>
+                    <div class="mem-row"><span class="mem-addr">0xE000</span><span>otadata (8 KB)</span></div>
+                    <div class="mem-row"><span class="mem-addr">0x10000</span><span class="text-cyan">app0 (12.5 MB)</span></div>
+                    <div class="mem-row"><span class="mem-addr">0xC90000</span><span>spiffs (3.4 MB)</span></div>
+                    <div class="mem-row" style="border:none;"><span class="mem-addr">0xFF0000</span><span>coredump (64 KB)</span></div>
+                </div>
+            </div>
+
+            <div class="panel-section">
+                <div class="section-title">WHAT'S NEW IN v1.3.0</div>
+                <div class="mini-card">
+                    • Upstream <strong>v1.0.4</strong> sync: ST25R3916 NFC app, reworked Momentum IR engine, BLE BadUSB PIN pairing<br>
+                    • <strong>8 MB Octal PSRAM</strong> Lua 5.4 + Wasm3 sandbox<br>
+                    • Deterministic Wi-Fi/BLE teardown &amp; hidden SSID decloaker<br>
+                    • 29 dynamic SD apps (24 Lua + 5 Wasm3)
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <script type="module" src="flasher.js"></script>
+</body>
+</html>
