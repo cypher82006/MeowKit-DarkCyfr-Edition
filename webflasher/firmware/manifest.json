@@ -3,15 +3,15 @@
     "updated":  "2026-12-02",
     "releases":  [
                      {
-                         "id":  "darkcyfr-v1.3.0",
+                         "id":  "darkcyfr-v1.3.1",
                          "name":  "MeowKit-S3 DarkCyfr Edition",
-                         "version":  "v1.3.0",
+                         "version":  "v1.3.1",
                          "date":  "2026-12-02",
-                         "file":  "meowkit-darkcyfr-v1.3.0-merged.bin",
+                         "file":  "meowkit-darkcyfr-v1.3.1-merged.bin",
                          "offset":  "0x0",
-                         "size":  8376944,
-                         "sha256":  "90ca88c9ed758c9f57a82d7ccdb64c1d7769cfcf1a413bfa5e8aa97ba6701413",
-                         "notes":  "Upstream v1.0.4 sync (ST25R3916 NFC, Momentum IR, BLE BadUSB PIN pairing) + 8 MB Octal PSRAM Lua 5.4/Wasm3 runtime + Wi-Fi decloaker."
+                         "size":  8389456,
+                         "sha256":  "4b0e1d543ac9b22e12091645cca1ffdbc89b9029a16e7ab8f9130829365d11ca",
+                         "notes":  "SquachWatch-inspired SIGINT bindings (ble_scan, wifi_sniff, espnow_*, backlight Pocket Mode) + upstream v1.0.4 sync (NFC, Momentum IR, BLE BadUSB) + 8 MB PSRAM Lua/Wasm3."
                      }
                  ]
 }

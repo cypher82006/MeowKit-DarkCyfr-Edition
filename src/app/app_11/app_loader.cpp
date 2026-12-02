@@ -11,11 +11,13 @@
 #include <cstring>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_now.h>
 #include <HTTPClient.h>
 #include <WiFiUDP.h>
 #include "../../bsp/config.h"
 #include "../../bsp/i2c/I2C_Class.hpp"
 #include "../../bsp/audio/ES7210_Class.hpp"
+#include "../../system/settings_bridge.h"
 #include <driver/i2s.h>
 #include <esp_bt.h>
 #include <esp_gap_ble_api.h>
@@ -526,16 +528,23 @@ namespace MOONCAKE::APPS
         return realloc(ptr, nsize);
     }
 
+    static void stop_espnow();
+
     static void release_hardware_drivers() {
         if (s_udp_active) {
             s_udp.stop();
             s_udp_active = false;
         }
+        stop_espnow();
+        esp_wifi_set_promiscuous(false);
         stop_ble_airtag();
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
         esp_wifi_stop();
-        if (s_dev) s_dev->led.off();
+        if (s_dev) {
+            s_dev->led.off();
+            s_dev->Lcd.setBrightness((uint8_t)(sys_get_brightness() * 255 / 100));
+        }
     }
 
     static int l_mem(lua_State* L) {
@@ -802,6 +811,531 @@ namespace MOONCAKE::APPS
         return 1;
     }
 
+    /* ── Backlight Control (Pocket / Stealth Screen-Off Mode) ── */
+    static int l_backlight(lua_State* L) {
+        if (!s_dev) return 0;
+        if (lua_isnoneornil(L, 1)) {
+            s_dev->Lcd.setBrightness((uint8_t)(sys_get_brightness() * 255 / 100));
+        } else {
+            int lvl = constrain((int)luaL_checkinteger(L, 1), 0, 255);
+            s_dev->Lcd.setBrightness((uint8_t)lvl);
+        }
+        return 0;
+    }
+
+    static void bytes_to_hex(const uint8_t* src, size_t len, char* dst, size_t dst_sz) {
+        static const char hex[] = "0123456789ABCDEF";
+        size_t o = 0;
+        for (size_t i = 0; i < len && o + 2 < dst_sz; i++) {
+            dst[o++] = hex[src[i] >> 4];
+            dst[o++] = hex[src[i] & 0x0F];
+        }
+        dst[o] = '\0';
+    }
+
+    /* ── Passive/Active BLE Surveillance & Tracker Scanner ── */
+    struct BleScanEntry {
+        uint8_t  bda[6];
+        char     name[32];
+        int8_t   rssi;
+        uint16_t company_id;
+        bool     has_company;
+        uint8_t  mfg_data[32];
+        uint8_t  mfg_len;
+        uint16_t uuids[8];
+        uint8_t  uuid_cnt;
+        uint8_t  svc_data[32];
+        uint8_t  svc_len;
+    };
+
+    static constexpr size_t MAX_BLE_SCAN = 48;
+    static BleScanEntry s_ble_results[MAX_BLE_SCAN];
+    static size_t s_ble_result_cnt = 0;
+    static volatile bool s_ble_scan_started = false;
+    static volatile bool s_ble_scan_done = false;
+    static uint32_t s_ble_scan_secs = 2;
+    static portMUX_TYPE s_ble_mux = portMUX_INITIALIZER_UNLOCKED;
+
+    static esp_ble_scan_params_t s_ble_scan_params = {
+        .scan_type              = BLE_SCAN_TYPE_ACTIVE,
+        .own_addr_type          = BLE_ADDR_TYPE_PUBLIC,
+        .scan_filter_policy     = BLE_SCAN_FILTER_ALLOW_ALL,
+        .scan_interval          = 0x50,
+        .scan_window            = 0x30,
+        .scan_duplicate         = BLE_SCAN_DUPLICATE_DISABLE
+    };
+
+    static void _ble_add_uuid(BleScanEntry& e, uint16_t u) {
+        for (uint8_t i = 0; i < e.uuid_cnt; i++) {
+            if (e.uuids[i] == u) return;
+        }
+        if (e.uuid_cnt < 8) e.uuids[e.uuid_cnt++] = u;
+    }
+
+    static void _ble_parse_ad(BleScanEntry& e, const uint8_t* ad, size_t len) {
+        size_t pos = 0;
+        while (pos + 1 < len) {
+            uint8_t flen = ad[pos];
+            if (flen == 0 || pos + 1 + flen > len) break;
+            uint8_t ftype = ad[pos + 1];
+            const uint8_t* fdata = &ad[pos + 2];
+            size_t dlen = flen - 1;
+
+            if ((ftype == 0x08 || ftype == 0x09) && dlen > 0 && e.name[0] == '\0') {
+                size_t n = (dlen < 31) ? dlen : 31;
+                memcpy(e.name, fdata, n);
+                e.name[n] = '\0';
+            } else if (ftype == 0xFF && dlen >= 2) {
+                e.company_id = (uint16_t)fdata[0] | ((uint16_t)fdata[1] << 8);
+                e.has_company = true;
+                size_t n = (dlen < 32) ? dlen : 32;
+                memcpy(e.mfg_data, fdata, n);
+                e.mfg_len = (uint8_t)n;
+            } else if ((ftype == 0x02 || ftype == 0x03) && dlen >= 2) {
+                for (size_t i = 0; i + 1 < dlen; i += 2) {
+                    _ble_add_uuid(e, (uint16_t)fdata[i] | ((uint16_t)fdata[i + 1] << 8));
+                }
+            } else if (ftype == 0x16 && dlen >= 2) {
+                uint16_t u = (uint16_t)fdata[0] | ((uint16_t)fdata[1] << 8);
+                _ble_add_uuid(e, u);
+                // Prioritize ASTM F3411 Remote ID (0xFFFA) or first non-empty service data
+                if (e.svc_len == 0 || u == 0xFFFA) {
+                    size_t n = (dlen < 32) ? dlen : 32;
+                    memcpy(e.svc_data, fdata, n);
+                    e.svc_len = (uint8_t)n;
+                }
+            }
+            pos += 1 + flen;
+        }
+    }
+
+    static void _ble_scan_gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param) {
+        if (event == ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT) {
+            esp_ble_gap_start_scanning(s_ble_scan_secs);
+            s_ble_scan_started = true;
+        } else if (event == ESP_GAP_BLE_SCAN_RESULT_EVT) {
+            auto& r = param->scan_rst;
+            if (r.search_evt == ESP_GAP_SEARCH_INQ_RES_EVT) {
+                portENTER_CRITICAL(&s_ble_mux);
+                int idx = -1;
+                for (size_t i = 0; i < s_ble_result_cnt; i++) {
+                    if (memcmp(s_ble_results[i].bda, r.bda, 6) == 0) {
+                        idx = (int)i;
+                        break;
+                    }
+                }
+                if (idx < 0 && s_ble_result_cnt < MAX_BLE_SCAN) {
+                    idx = (int)s_ble_result_cnt++;
+                    memset(&s_ble_results[idx], 0, sizeof(BleScanEntry));
+                    memcpy(s_ble_results[idx].bda, r.bda, 6);
+                }
+                if (idx >= 0) {
+                    BleScanEntry& e = s_ble_results[idx];
+                    e.rssi = (int8_t)r.rssi;
+                    if (r.adv_data_len > 0) _ble_parse_ad(e, r.ble_adv, r.adv_data_len);
+                    if (r.scan_rsp_len > 0) _ble_parse_ad(e, r.ble_adv + r.adv_data_len, r.scan_rsp_len);
+                }
+                portEXIT_CRITICAL(&s_ble_mux);
+            } else if (r.search_evt == ESP_GAP_SEARCH_INQ_CMPL_EVT) {
+                s_ble_scan_done = true;
+            }
+        }
+    }
+
+    static int l_ble_scan(lua_State* L) {
+        int dur_ms = constrain((int)luaL_optinteger(L, 1, 1500), 300, 4000);
+        if (digitalRead(HAL_PIN_BTN_B) == LOW) {
+            lua_newtable(L);
+            return 1;
+        }
+
+        // Release AirTag beacon if active so we can cleanly acquire BLE lease
+        stop_ble_airtag();
+
+        portENTER_CRITICAL(&s_ble_mux);
+        s_ble_result_cnt = 0;
+        portEXIT_CRITICAL(&s_ble_mux);
+        s_ble_scan_started = false;
+        s_ble_scan_done = false;
+        s_ble_scan_secs = (uint32_t)((dur_ms + 999) / 1000);
+
+        bluetooth_manager::Lease lease = bluetooth_manager::acquire(
+            bluetooth_manager::Owner::Other, "MeowScan",
+            _ble_scan_gap_cb, nullptr, nullptr);
+        if (!bluetooth_manager::owns(lease)) {
+            lua_pushnil(L);
+            lua_pushstring(L, bluetooth_manager::enabled() ? "BT busy/fault" : "Enable BT in Settings");
+            return 2;
+        }
+
+        esp_ble_gap_set_scan_params(&s_ble_scan_params);
+        uint32_t start = millis();
+        while ((millis() - start < (uint32_t)dur_ms) && !s_ble_scan_done) {
+            if (digitalRead(HAL_PIN_BTN_B) == LOW) break;
+            delay(15);
+        }
+
+        esp_ble_gap_stop_scanning();
+        bluetooth_manager::release(lease);
+
+        lua_newtable(L);
+        char mac_str[18];
+        char hex_buf[68];
+        for (size_t i = 0; i < s_ble_result_cnt; i++) {
+            const BleScanEntry& e = s_ble_results[i];
+            lua_newtable(L);
+
+            snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                e.bda[0], e.bda[1], e.bda[2], e.bda[3], e.bda[4], e.bda[5]);
+            lua_pushstring(L, mac_str);       lua_setfield(L, -2, "mac");
+            lua_pushstring(L, e.name);        lua_setfield(L, -2, "name");
+            lua_pushinteger(L, e.rssi);       lua_setfield(L, -2, "rssi");
+            if (e.has_company) {
+                lua_pushinteger(L, e.company_id);
+                lua_setfield(L, -2, "company_id");
+            }
+            bytes_to_hex(e.mfg_data, e.mfg_len, hex_buf, sizeof(hex_buf));
+            lua_pushstring(L, hex_buf);       lua_setfield(L, -2, "mfg_hex");
+
+            bytes_to_hex(e.svc_data, e.svc_len, hex_buf, sizeof(hex_buf));
+            lua_pushstring(L, hex_buf);       lua_setfield(L, -2, "service_data_hex");
+
+            lua_newtable(L);
+            for (uint8_t u = 0; u < e.uuid_cnt; u++) {
+                char ustr[6];
+                snprintf(ustr, sizeof(ustr), "%04X", e.uuids[u]);
+                lua_pushstring(L, ustr);
+                lua_rawseti(L, -2, u + 1);
+            }
+            lua_setfield(L, -2, "uuids");
+
+            lua_rawseti(L, -2, (lua_Integer)(i + 1));
+        }
+        return 1;
+    }
+
+    /* ── 802.11 Management-Frame Sniffer (Deauth, Pwnagotchi, Remote ID, Fox Hunt) ── */
+    struct SniffSeen {
+        uint8_t mac[6];
+        int8_t  rssi;
+        uint8_t ch;
+        char    ssid[33];
+    };
+    struct SniffRemoteId {
+        uint8_t mac[6];
+        int8_t  rssi;
+        uint8_t data[32];
+        uint8_t len;
+    };
+
+    static constexpr size_t MAX_SNIFF_SEEN = 24;
+    static constexpr size_t MAX_SNIFF_RID  = 4;
+    static portMUX_TYPE s_sniff_mux = portMUX_INITIALIZER_UNLOCKED;
+    static uint32_t s_sniff_mgmt_total = 0;
+    static uint32_t s_sniff_deauth_cnt = 0;
+    static uint32_t s_sniff_bcast_deauth = 0;
+    static uint8_t  s_sniff_top_deauth_mac[6] = {0};
+    static uint32_t s_sniff_ch_counts[14] = {0};
+    static bool     s_sniff_pwnagotchi = false;
+    static SniffSeen s_sniff_seen[MAX_SNIFF_SEEN];
+    static size_t    s_sniff_seen_cnt = 0;
+    static SniffRemoteId s_sniff_rid[MAX_SNIFF_RID];
+    static size_t    s_sniff_rid_cnt = 0;
+
+    static void IRAM_ATTR _wifi_sniff_cb(void* buf, wifi_promiscuous_pkt_type_t type) {
+        if (type != WIFI_PKT_MGMT) return;
+        const wifi_promiscuous_pkt_t* pkt = (const wifi_promiscuous_pkt_t*)buf;
+        const uint8_t* p = pkt->payload;
+        uint16_t len = pkt->rx_ctrl.sig_len;
+        if (len < 24) return;
+
+        uint8_t subtype = (p[0] >> 4) & 0x0F;
+        uint8_t ch = pkt->rx_ctrl.channel;
+        int8_t rssi = (int8_t)pkt->rx_ctrl.rssi;
+        const uint8_t* da = &p[4];
+        const uint8_t* sa = &p[10];
+
+        portENTER_CRITICAL_ISR(&s_sniff_mux);
+        s_sniff_mgmt_total++;
+        if (ch >= 1 && ch <= 13) s_sniff_ch_counts[ch]++;
+
+        // Deauth (0x0C) or Disassoc (0x0A)
+        if (subtype == 0x0C || subtype == 0x0A) {
+            s_sniff_deauth_cnt++;
+            memcpy(s_sniff_top_deauth_mac, sa, 6);
+            if (da[0] == 0xFF && da[1] == 0xFF && da[2] == 0xFF &&
+                da[3] == 0xFF && da[4] == 0xFF && da[5] == 0xFF) {
+                s_sniff_bcast_deauth++;
+            }
+        }
+
+        // Pwnagotchi classic BSSID/SA check (DE:AD:BE:EF:DE:AD)
+        if (sa[0] == 0xDE && sa[1] == 0xAD && sa[2] == 0xBE &&
+            sa[3] == 0xEF && sa[4] == 0xDE && sa[5] == 0xAD) {
+            s_sniff_pwnagotchi = true;
+        }
+
+        // Track up to MAX_SNIFF_SEEN transmitters for Fox Hunt & Beacon IE parsing
+        int sidx = -1;
+        for (size_t i = 0; i < s_sniff_seen_cnt; i++) {
+            if (memcmp(s_sniff_seen[i].mac, sa, 6) == 0) { sidx = (int)i; break; }
+        }
+        if (sidx < 0 && s_sniff_seen_cnt < MAX_SNIFF_SEEN) {
+            sidx = (int)s_sniff_seen_cnt++;
+            memset(&s_sniff_seen[sidx], 0, sizeof(SniffSeen));
+            memcpy(s_sniff_seen[sidx].mac, sa, 6);
+        }
+        if (sidx >= 0) {
+            s_sniff_seen[sidx].rssi = rssi;
+            s_sniff_seen[sidx].ch = ch;
+        }
+
+        // Parse Beacon (0x08) / Probe Resp (0x05) IEs for SSID & ASTM F3411 Remote ID
+        if ((subtype == 0x08 || subtype == 0x05) && len > 38) {
+            size_t off = 36;
+            while (off + 2 <= len) {
+                uint8_t id = p[off];
+                uint8_t ilen = p[off + 1];
+                if (off + 2 + ilen > len) break;
+                if (id == 0 && ilen > 0 && ilen <= 32 && sidx >= 0 && s_sniff_seen[sidx].ssid[0] == '\0') {
+                    memcpy(s_sniff_seen[sidx].ssid, &p[off + 2], ilen);
+                    s_sniff_seen[sidx].ssid[ilen] = '\0';
+                } else if (id == 0xDD && ilen >= 5) {
+                    // ASTM F3411 Open Drone ID: OUI FA:0B:BC + Type 0x0D
+                    if (p[off + 2] == 0xFA && p[off + 3] == 0x0B &&
+                        p[off + 4] == 0xBC && p[off + 5] == 0x0D &&
+                        s_sniff_rid_cnt < MAX_SNIFF_RID) {
+                        bool dup = false;
+                        for (size_t k = 0; k < s_sniff_rid_cnt; k++) {
+                            if (memcmp(s_sniff_rid[k].mac, sa, 6) == 0) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            SniffRemoteId& r = s_sniff_rid[s_sniff_rid_cnt++];
+                            memcpy(r.mac, sa, 6);
+                            r.rssi = rssi;
+                            size_t copy_n = (ilen - 4 < 32) ? (ilen - 4) : 32;
+                            memcpy(r.data, &p[off + 6], copy_n);
+                            r.len = (uint8_t)copy_n;
+                        }
+                    }
+                }
+                off += 2 + ilen;
+            }
+        }
+        portEXIT_CRITICAL_ISR(&s_sniff_mux);
+    }
+
+    static int l_wifi_sniff(lua_State* L) {
+        int dur_ms = constrain((int)luaL_optinteger(L, 1, 1300), 200, 4000);
+        int lock_ch = (int)luaL_optinteger(L, 2, 0);
+
+        portENTER_CRITICAL(&s_sniff_mux);
+        s_sniff_mgmt_total = 0;
+        s_sniff_deauth_cnt = 0;
+        s_sniff_bcast_deauth = 0;
+        memset(s_sniff_top_deauth_mac, 0, 6);
+        memset(s_sniff_ch_counts, 0, sizeof(s_sniff_ch_counts));
+        s_sniff_pwnagotchi = false;
+        s_sniff_seen_cnt = 0;
+        s_sniff_rid_cnt = 0;
+        portEXIT_CRITICAL(&s_sniff_mux);
+
+        WiFi.mode(WIFI_STA);
+        WiFi.disconnect();
+        wifi_promiscuous_filter_t filt = { .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT };
+        esp_wifi_set_promiscuous_filter(&filt);
+        esp_wifi_set_promiscuous_rx_cb(&_wifi_sniff_cb);
+        esp_wifi_set_promiscuous(true);
+
+        if (lock_ch >= 1 && lock_ch <= 13) {
+            esp_wifi_set_channel((uint8_t)lock_ch, WIFI_SECOND_CHAN_NONE);
+            uint32_t start = millis();
+            while (millis() - start < (uint32_t)dur_ms) {
+                if (digitalRead(HAL_PIN_BTN_B) == LOW) break;
+                delay(10);
+            }
+        } else {
+            uint32_t per_ch = (uint32_t)dur_ms / 13u;
+            if (per_ch < 25) per_ch = 25;
+            for (uint8_t ch = 1; ch <= 13; ch++) {
+                if (digitalRead(HAL_PIN_BTN_B) == LOW) break;
+                esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+                uint32_t t0 = millis();
+                while (millis() - t0 < per_ch) {
+                    if (digitalRead(HAL_PIN_BTN_B) == LOW) break;
+                    delay(10);
+                }
+            }
+        }
+
+        esp_wifi_set_promiscuous(false);
+
+        char mac_str[18];
+        char hex_buf[68];
+        lua_newtable(L);
+        lua_pushinteger(L, s_sniff_mgmt_total);   lua_setfield(L, -2, "mgmt_total");
+        lua_pushinteger(L, s_sniff_deauth_cnt);   lua_setfield(L, -2, "deauth_count");
+        lua_pushinteger(L, s_sniff_bcast_deauth); lua_setfield(L, -2, "bcast_deauth");
+        lua_pushboolean(L, s_sniff_pwnagotchi);   lua_setfield(L, -2, "pwnagotchi");
+        snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+            s_sniff_top_deauth_mac[0], s_sniff_top_deauth_mac[1], s_sniff_top_deauth_mac[2],
+            s_sniff_top_deauth_mac[3], s_sniff_top_deauth_mac[4], s_sniff_top_deauth_mac[5]);
+        lua_pushstring(L, mac_str);               lua_setfield(L, -2, "top_deauth_mac");
+
+        // ch_counts[1..13]
+        lua_newtable(L);
+        for (int ch = 1; ch <= 13; ch++) {
+            lua_pushinteger(L, s_sniff_ch_counts[ch]);
+            lua_rawseti(L, -2, ch);
+        }
+        lua_setfield(L, -2, "ch_counts");
+
+        // seen transmitters
+        lua_newtable(L);
+        for (size_t i = 0; i < s_sniff_seen_cnt; i++) {
+            const SniffSeen& s = s_sniff_seen[i];
+            lua_newtable(L);
+            snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5]);
+            lua_pushstring(L, mac_str); lua_setfield(L, -2, "mac");
+            lua_pushinteger(L, s.rssi); lua_setfield(L, -2, "rssi");
+            lua_pushinteger(L, s.ch);   lua_setfield(L, -2, "ch");
+            lua_pushstring(L, s.ssid);  lua_setfield(L, -2, "ssid");
+            lua_rawseti(L, -2, (lua_Integer)(i + 1));
+        }
+        lua_setfield(L, -2, "seen");
+
+        // Wi-Fi Remote ID frames
+        lua_newtable(L);
+        for (size_t i = 0; i < s_sniff_rid_cnt; i++) {
+            const SniffRemoteId& r = s_sniff_rid[i];
+            lua_newtable(L);
+            snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                r.mac[0], r.mac[1], r.mac[2], r.mac[3], r.mac[4], r.mac[5]);
+            lua_pushstring(L, mac_str); lua_setfield(L, -2, "mac");
+            lua_pushinteger(L, r.rssi); lua_setfield(L, -2, "rssi");
+            bytes_to_hex(r.data, r.len, hex_buf, sizeof(hex_buf));
+            lua_pushstring(L, hex_buf); lua_setfield(L, -2, "hex");
+            lua_rawseti(L, -2, (lua_Integer)(i + 1));
+        }
+        lua_setfield(L, -2, "remote_id");
+        return 1;
+    }
+
+    /* ── Off-Grid ESP-NOW Squad Mesh ── */
+    struct EspNowMsg {
+        uint8_t mac[6];
+        char    data[241];
+        uint8_t len;
+    };
+    static constexpr size_t ESPNOW_Q_CAP = 16;
+    static EspNowMsg s_espnow_q[ESPNOW_Q_CAP];
+    static volatile size_t s_espnow_head = 0;
+    static volatile size_t s_espnow_tail = 0;
+    static bool s_espnow_active = false;
+    static uint8_t s_espnow_ch = 1;
+    static portMUX_TYPE s_espnow_mux = portMUX_INITIALIZER_UNLOCKED;
+
+    static void _espnow_rx_cb(const uint8_t* mac, const uint8_t* data, int len) {
+        if (!mac || !data || len <= 0) return;
+        portENTER_CRITICAL_ISR(&s_espnow_mux);
+        size_t next = (s_espnow_head + 1) % ESPNOW_Q_CAP;
+        if (next != s_espnow_tail) {
+            EspNowMsg& m = s_espnow_q[s_espnow_head];
+            memcpy(m.mac, mac, 6);
+            size_t n = (len > 240) ? 240 : (size_t)len;
+            memcpy(m.data, data, n);
+            m.data[n] = '\0';
+            m.len = (uint8_t)n;
+            s_espnow_head = next;
+        }
+        portEXIT_CRITICAL_ISR(&s_espnow_mux);
+    }
+
+    static void stop_espnow() {
+        if (s_espnow_active) {
+            esp_now_deinit();
+            s_espnow_active = false;
+        }
+        portENTER_CRITICAL(&s_espnow_mux);
+        s_espnow_head = s_espnow_tail = 0;
+        portEXIT_CRITICAL(&s_espnow_mux);
+    }
+
+    static int l_espnow_init(lua_State* L) {
+        int ch = constrain((int)luaL_optinteger(L, 1, 1), 1, 13);
+        stop_espnow();
+        WiFi.mode(WIFI_STA);
+        WiFi.disconnect();
+        esp_wifi_set_channel((uint8_t)ch, WIFI_SECOND_CHAN_NONE);
+        if (esp_now_init() != ESP_OK) {
+            lua_pushboolean(L, false);
+            return 1;
+        }
+        esp_now_register_recv_cb(_espnow_rx_cb);
+        esp_now_peer_info_t bcast = {};
+        memset(bcast.peer_addr, 0xFF, 6);
+        bcast.channel = (uint8_t)ch;
+        bcast.encrypt = false;
+        esp_now_add_peer(&bcast);
+        s_espnow_ch = (uint8_t)ch;
+        s_espnow_active = true;
+        lua_pushboolean(L, true);
+        return 1;
+    }
+
+    static int l_espnow_send(lua_State* L) {
+        if (!s_espnow_active) { lua_pushboolean(L, false); return 1; }
+        size_t dlen = 0;
+        const char* payload = luaL_checklstring(L, 1, &dlen);
+        if (dlen > 240) dlen = 240;
+
+        uint8_t peer[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        if (lua_isstring(L, 2)) {
+            const char* mstr = lua_tostring(L, 2);
+            unsigned int b[6] = {0};
+            if (sscanf(mstr, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+                for (int i = 0; i < 6; i++) peer[i] = (uint8_t)b[i];
+                if (!esp_now_is_peer_exist(peer)) {
+                    esp_now_peer_info_t p = {};
+                    memcpy(p.peer_addr, peer, 6);
+                    p.channel = s_espnow_ch;
+                    p.encrypt = false;
+                    esp_now_add_peer(&p);
+                }
+            }
+        }
+        esp_err_t rc = esp_now_send(peer, (const uint8_t*)payload, dlen);
+        lua_pushboolean(L, rc == ESP_OK);
+        return 1;
+    }
+
+    static int l_espnow_recv(lua_State* L) {
+        if (!s_espnow_active) return 0;
+        EspNowMsg msg;
+        bool has = false;
+        portENTER_CRITICAL(&s_espnow_mux);
+        if (s_espnow_tail != s_espnow_head) {
+            msg = s_espnow_q[s_espnow_tail];
+            s_espnow_tail = (s_espnow_tail + 1) % ESPNOW_Q_CAP;
+            has = true;
+        }
+        portEXIT_CRITICAL(&s_espnow_mux);
+        if (!has) return 0;
+
+        char mac_str[18];
+        snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+            msg.mac[0], msg.mac[1], msg.mac[2], msg.mac[3], msg.mac[4], msg.mac[5]);
+        lua_pushlstring(L, msg.data, msg.len);
+        lua_pushstring(L, mac_str);
+        return 2;
+    }
+
+    static int l_espnow_stop(lua_State* L) {
+        stop_espnow();
+        return 0;
+    }
+
     static void register_lua_bindings(lua_State* L) {
         lua_newtable(L);
         lua_pushcfunction(L, l_clear);        lua_setfield(L, -2, "clear");
@@ -840,6 +1374,13 @@ namespace MOONCAKE::APPS
         lua_pushcfunction(L, l_mic_level);    lua_setfield(L, -2, "mic_level");
         lua_pushcfunction(L, l_mem);          lua_setfield(L, -2, "mem");
         lua_pushcfunction(L, l_gc);           lua_setfield(L, -2, "gc");
+        lua_pushcfunction(L, l_backlight);    lua_setfield(L, -2, "backlight");
+        lua_pushcfunction(L, l_ble_scan);     lua_setfield(L, -2, "ble_scan");
+        lua_pushcfunction(L, l_wifi_sniff);   lua_setfield(L, -2, "wifi_sniff");
+        lua_pushcfunction(L, l_espnow_init);  lua_setfield(L, -2, "espnow_init");
+        lua_pushcfunction(L, l_espnow_send);  lua_setfield(L, -2, "espnow_send");
+        lua_pushcfunction(L, l_espnow_recv);  lua_setfield(L, -2, "espnow_recv");
+        lua_pushcfunction(L, l_espnow_stop);  lua_setfield(L, -2, "espnow_stop");
         lua_setglobal(L, "meow");
     }
 
