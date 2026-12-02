@@ -7,10 +7,10 @@
 ██║╚██╔╝██║██╔══╝  ██║   ██║██║███╗██║██╔═██╗ ██║   ██║   
 ██║ ╚═╝ ██║███████╗╚██████╔╝╚███╔███╔╝██║  ██╗██║   ██║   
 ╚═╝     ╚═╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝   ╚═╝   
-       ── DARKCYFR CUSTOM BUILD // V1.2.0-CYBER ──
+       ── DARKCYFR CUSTOM BUILD // V1.3.0-CYBER ──
 ```
 
-Custom, hardened, high-performance firmware for the **MEOWKit ESP32-S3 Handheld Cyber Multitool**. Built for offensive security research, hardware hacking, network recon, and persistent field operations.
+Custom, hardened, high-performance firmware for the **MEOWKit ESP32-S3 Handheld Cyber Multitool** (synced with upstream `v1.0.4`). Built for offensive security research, hardware hacking, network recon, and persistent field operations.
 
 ---
 
@@ -40,7 +40,7 @@ Standard firmware architectures allocate runtime memory (Lua states, script text
 * **Deterministic Radio & Hardware Teardown (`release_hardware_drivers`):**
   Exiting any application (via `[Hold B]`, normal exit, or script completion) completely stops and deallocates:
   * Wi-Fi STA buffers (`WiFi.mode(WIFI_OFF)` + `esp_wifi_stop()`) — reclaims ~50 KB internal DMA SRAM.
-  * BLE controller and Bluedroid host memory (`BLEDevice::deinit(true)`) — reclaims ~35 KB internal SRAM.
+  * BLE session leases via centralized `bluetooth_manager` — cleanly stops advertising/links and releases Bluedroid host state without permanently freeing controller memory.
   * UDP sockets, active I2S recording tasks, and status LEDs.
 * **Double-Sweep Garbage Collection:**
   Forces two full `lua_gc(L, LUA_GCCOLLECT, 0)` sweeps before closing Lua states to guarantee metatable finalizers flush cleanly.
@@ -64,6 +64,12 @@ Standard firmware architectures allocate runtime memory (Lua states, script text
 * **AXP2101 PMU Telemetry:** Direct ADC register queries for accurate battery voltage, charge state, and battery percentage (`meow.bat()`).
 * **ES7210 Codec Pipeline:** Repaired I2S clock routing, DMA FIFO configurations, and automated `/recordings/` folder creation (`meow.record_wav`, `meow.mic_level`).
 * **LovyanGFX Differential Reticle Rendering:** Replaced full-frame SPI blanking with differential scanline caching for smooth, tear-free 30+ FPS graphics.
+
+### 5. Upstream v1.0.4 Capabilities Integrated (12-App Grid)
+* **Native NFC (`App 10`):** Full ST25R3916 + RFAL integration (ISO-A/B/F/V + NDEF) with `/nfc/` SD card dump storage alongside **Toolbox (`App 11`)** and **SD Apps (`App 12`)**.
+* **Centralized Bluetooth Manager:** Shared BLE master permission toggle and lease manager across Air Mouse, BLE Spam (+ DarkCyfr Apple FindMy Beacon), BadUSB BLE, Toolbox Remote (Slides + Media consumer HID), and Lua `meow.ble_airtag`.
+* **Upgraded BadUSB & Infrared:** Rebuilt static-GATT BLE HID stack with pairing PIN UI and hardened DuckyScript parser, plus modular Infrared learning (decoded + RAW) and universal remote scanning.
+* **Native USB Upload:** Automated CDC 1200bps ROM download entry (`build_scripts/native_usb_upload.py`) alongside DarkCyfr's `BOOTLOADER` serial command and `A+B` emergency shortcut.
 
 ---
 

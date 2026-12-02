@@ -66,13 +66,13 @@ if (-not (Test-Path $wifiDest)) {
     Write-Host "  [PROTECT] -> /wifi.cfg (existing user credentials preserved)" -ForegroundColor Gray
 }
 
-# 3. Ensure recordings and data folders exist
-$extraDirs = @("recordings", "logs", "pcaps", "badusb", "infrared")
+# 3. Ensure recordings, NFC, IR remote, and data folders exist
+$extraDirs = @("recordings", "logs", "pcaps", "badusb", "infrared", "infrared\remote", "nfc")
 foreach ($dir in $extraDirs) {
     $fullDir = "$TargetDrive\$dir"
     if (-not (Test-Path $fullDir)) {
         New-Item -ItemType Directory -Path $fullDir -Force | Out-Null
-        Write-Host "  [INIT] -> /$dir/" -ForegroundColor Gray
+        Write-Host "  [INIT] -> /$($dir -replace '\\', '/')/" -ForegroundColor Gray
     }
 }
 
