@@ -4,6 +4,17 @@
 # Local VS Code configuration
 .vscode/
 
+# Python tools and host tests
+__pycache__/
+*.py[cod]
+
+# Local verification sources are not part of firmware releases
+/test/
+/tests/
+
+# Local agent instructions
+/AGENTS.md
+
 # Operating system files
 .DS_Store
 Thumbs.db

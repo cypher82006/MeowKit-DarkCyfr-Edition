@@ -6,6 +6,8 @@
 
 #include "toolbox.h"
 #include "../app_08/badusb_ble.h"
+#include "../app_08/badusb_keyboard.h"
+#include "../../system/bluetooth_manager.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +30,24 @@ namespace MOONCAKE::APPS
     static constexpr uint8_t K_PAGE_DOWN = 0xD6;
     static constexpr uint8_t K_F5        = 0xC6;
     static constexpr uint8_t K_ESC       = 0xB1;
+
+    static void sendBleKey(uint8_t key)
+    {
+        badusb_hid::Keyboard kbd;
+        const uint16_t encoded = badusb_hid::decode(key);
+        if (!kbd.press(encoded)) return;
+        bu_ble_keyboard_report(kbd.bytes);
+        delay(20);
+        kbd.clear();
+        bu_ble_keyboard_report(kbd.bytes);
+    }
+
+    static void sendBleConsumer(uint16_t usage)
+    {
+        bu_ble_consumer_report(usage);
+        delay(20);
+        bu_ble_consumer_report(0);
+    }
 
     AppToolbox::AppToolbox(DEVICES* device) : _device(device)
     {
@@ -132,9 +152,8 @@ namespace MOONCAKE::APPS
             }
         }
         else if (_currentTab == ToolTab::Remote) {
-            if (!_bleStarted) {
-                bu_ble_begin();
-                _bleStarted = true;
+            if (!_bleStarted && bluetooth_manager::enabled()) {
+                _bleStarted = bu_ble_begin();
             }
             if (_device->button.Up.pressed() || _device->button.Down.pressed()) {
                 _clickerMode = (_clickerMode == ClickerMode::Slides) ? ClickerMode::Media : ClickerMode::Slides;
@@ -142,17 +161,24 @@ namespace MOONCAKE::APPS
                 _needsRedraw = true;
             }
 
-            if (bu_ble_connected()) {
+            if (_bleStarted && bu_ble_connected()) {
                 if (_clickerMode == ClickerMode::Slides) {
                     if (_device->button.A.pressed()) {
                         // Start Slideshow (F5)
-                        bu_ble_press(K_F5);
-                        delay(20);
-                        bu_ble_release_all();
+                        sendBleKey(K_F5);
                     }
                     if (_device->button.B.pressed() && !_device->button.B.isLongPress()) {
                         // Black screen ('b')
-                        bu_ble_write('b');
+                        sendBleKey('b');
+                    }
+                } else {
+                    if (_device->button.A.pressed()) {
+                        // Play / Pause (HID Consumer 0x00CD)
+                        sendBleConsumer(0x00CD);
+                    }
+                    if (_device->button.B.pressed() && !_device->button.B.isLongPress()) {
+                        // Mute (HID Consumer 0x00E2)
+                        sendBleConsumer(0x00E2);
                     }
                 }
             }
@@ -469,15 +495,20 @@ namespace MOONCAKE::APPS
         auto& Lcd = _device->Lcd;
         Lcd.fillRect(0, 25, 320, 190, COL_BG);
 
-        bool connected = bu_ble_connected();
+        bool btOn      = bluetooth_manager::enabled();
+        bool connected = _bleStarted && bu_ble_connected();
 
         // Bluetooth status badge
         Lcd.fillRoundRect(20, 36, 280, 32, 4, connected ? COL_LIME : COL_PANEL);
         Lcd.drawRoundRect(20, 36, 280, 32, 4, COL_BORDER);
         Lcd.setFont(&fonts::efontCN_16);
         Lcd.setTextColor(connected ? COL_BG : COL_MUTED, connected ? COL_LIME : COL_PANEL);
-        Lcd.setCursor(50, 42);
-        Lcd.printf("BLE: %s (Pair 'MeowKit BadUSB')", connected ? "PAIRED & CONNECTED" : "ADVERTISING...");
+        Lcd.setCursor(32, 42);
+        if (!btOn) {
+            Lcd.print("BLE: OFF (Enable BT in Settings)");
+        } else {
+            Lcd.printf("BLE: %s", connected ? "PAIRED & CONNECTED" : "ADVERTISING (MeowKit)");
+        }
 
         // Mode Display
         Lcd.setFont(&fonts::Font4);

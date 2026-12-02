@@ -17,8 +17,9 @@
 #include "../../bsp/i2c/I2C_Class.hpp"
 #include "../../bsp/audio/ES7210_Class.hpp"
 #include <driver/i2s.h>
-#include <BLEDevice.h>
+#include <esp_bt.h>
 #include <esp_gap_ble_api.h>
+#include "../../system/bluetooth_manager.h"
 #include <esp_heap_caps.h>
 
 extern "C" {
@@ -484,6 +485,7 @@ namespace MOONCAKE::APPS
 
     /* ── BLE AirTag / FindMy Beacon ── */
     static bool s_ble_airtag_active = false;
+    static bluetooth_manager::Lease s_airtag_bt_lease = 0;
     static esp_ble_adv_params_t s_airtag_adv_params = {
         .adv_int_min        = 0x0100,
         .adv_int_max        = 0x0100,
@@ -500,9 +502,13 @@ namespace MOONCAKE::APPS
     }
 
     static void stop_ble_airtag() {
-        if (s_ble_airtag_active) {
+        if (s_ble_airtag_active && bluetooth_manager::owns(s_airtag_bt_lease)) {
             esp_ble_gap_stop_advertising();
-            s_ble_airtag_active = false;
+        }
+        s_ble_airtag_active = false;
+        if (s_airtag_bt_lease) {
+            bluetooth_manager::release(s_airtag_bt_lease);
+            s_airtag_bt_lease = 0;
         }
     }
 
@@ -526,9 +532,6 @@ namespace MOONCAKE::APPS
             s_udp_active = false;
         }
         stop_ble_airtag();
-        if (BLEDevice::getInitialized()) {
-            BLEDevice::deinit(true);
-        }
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
         esp_wifi_stop();
@@ -550,15 +553,23 @@ namespace MOONCAKE::APPS
         return 0;
     }
 
-    static void start_ble_airtag() {
+    static bool start_ble_airtag() {
         if (!s_ble_airtag_active) {
-            if (!BLEDevice::getInitialized()) {
-                BLEDevice::init("MeowKit");
+            if (!s_airtag_bt_lease) {
+                s_airtag_bt_lease = bluetooth_manager::acquire(
+                    bluetooth_manager::Owner::Other, "MeowKit",
+                    _airtag_gap_cb, nullptr, nullptr);
+            }
+            if (!bluetooth_manager::owns(s_airtag_bt_lease)) {
+                return false;
             }
             esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, ESP_PWR_LVL_P21);
-            esp_ble_gap_register_callback(_airtag_gap_cb);
             esp_ble_gap_start_advertising(&s_airtag_adv_params);
             s_ble_airtag_active = true;
+        }
+        if (!bluetooth_manager::owns(s_airtag_bt_lease)) {
+            s_ble_airtag_active = false;
+            return false;
         }
 
         uint8_t pkt[32];
@@ -581,13 +592,13 @@ namespace MOONCAKE::APPS
         rand_addr[0] |= 0xC0;
         esp_ble_gap_set_rand_addr(rand_addr);
         esp_ble_gap_config_adv_data_raw(pkt, i);
+        return true;
     }
 
     static int l_ble_airtag(lua_State* L) {
         bool enable = lua_toboolean(L, 1);
         if (enable) {
-            start_ble_airtag();
-            lua_pushboolean(L, true);
+            lua_pushboolean(L, start_ble_airtag());
         } else {
             stop_ble_airtag();
             lua_pushboolean(L, false);

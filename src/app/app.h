@@ -15,7 +15,7 @@
 /* ── LVGL icon declarations ── */
 #include "../ui/ui.h"
 
-/* ── Active native app headers (app_01 ~ app_10) ── */
+/* ── Active native app headers (app_01 ~ app_12) ── */
 #include "app_01/dino.h"        /* Dino         */
 #include "app_02/matrix_rain.h" /* Matrix Rain  */
 #include "app_03/vu_meter.h"    /* VU Meter     */
@@ -25,6 +25,7 @@
 #include "app_07/ble_spam.h"    /* BLE Spam     */
 #include "app_08/badusb.h"      /* Bad USB      */
 #include "app_09/infrared.h"    /* Infrared     */
+#include "app_10/nfc.h"         /* NFC          */
 #include "app_10/toolbox.h"     /* Toolbox      */
 #include "app_11/app_loader.h"  /* SD Apps      */
 
@@ -37,7 +38,7 @@
  */
 inline void registerAllApps(mooncake::Mooncake& mc, DEVICES* dev)
 {
-    /* Menu visual order: left → right, top → bottom (app_01 … app_11) */
+    /* Menu visual order: left → right, top → bottom (app_01 … app_12) */
     mc.installApp(std::make_unique<MOONCAKE::APPS::App01>(dev));     /* app_01  Dino         */
     mc.installApp(std::make_unique<MOONCAKE::APPS::App02>(dev));     /* app_02  Matrix Rain  */
     mc.installApp(std::make_unique<MOONCAKE::APPS::App03>(dev));     /* app_03  VU Meter     */
@@ -47,8 +48,9 @@ inline void registerAllApps(mooncake::Mooncake& mc, DEVICES* dev)
     mc.installApp(std::make_unique<MOONCAKE::APPS::App07>(dev));     /* app_07  BLE Spam     */
     mc.installApp(std::make_unique<MOONCAKE::APPS::AppBadUSB>(dev)); /* app_08  Bad USB      */
     mc.installApp(std::make_unique<MOONCAKE::APPS::App09>(dev));     /* app_09  Infrared     */
-    mc.installApp(std::make_unique<MOONCAKE::APPS::AppToolbox>(dev));/* app_10  Toolbox      */
-    mc.installApp(std::make_unique<MOONCAKE::APPS::AppLoader>(dev)); /* app_11  SD Apps      */
+    mc.installApp(std::make_unique<MOONCAKE::APPS::App10>(dev));     /* app_10  NFC          */
+    mc.installApp(std::make_unique<MOONCAKE::APPS::AppToolbox>(dev));/* app_11  Toolbox      */
+    mc.installApp(std::make_unique<MOONCAKE::APPS::AppLoader>(dev)); /* app_12  SD Apps      */
 }
 
 /**
@@ -67,8 +69,9 @@ static const void* const APP_BUILTIN_ICONS[] = {
     &ui_img_ble_spam_png,          /* app_07  BLE Spam    */
     &ui_img_badusb_png,            /* app_08  Bad USB     */
     &ui_img_infrared_png,          /* app_09  Infrared    */
-    &ui_img_detailed_settings_png, /* app_10  Toolbox     */
-    &ui_img_game_png,              /* app_11  SD Apps     */
+    &ui_img_nfc_png,               /* app_10  NFC         */
+    &ui_img_detailed_settings_png, /* app_11  Toolbox     */
+    &ui_img_game_png,              /* app_12  SD Apps     */
 };
 static const int APP_BUILTIN_ICONS_COUNT =
     (int)(sizeof(APP_BUILTIN_ICONS) / sizeof(APP_BUILTIN_ICONS[0]));
